@@ -8,7 +8,7 @@ A token launch radar: every pre-token protocol in DefiLlama's snapshot, ranked
 by an implied launch value, with a farm plan for each one. Entered on
 [make.fun](https://make.fun/?ref=d2874d5s&utm_source=github&utm_medium=readme&utm_campaign=token-radar-01).
 
-## The model (radar-6)
+## The model (radar-7)
 
 Implied value is fitted, not picked — and every term is tested held-out
 before it is allowed in:
@@ -35,9 +35,15 @@ token odds        = logistic(log TVL, log age, category token rate, growth)
   0.352 for the base rate). Every coefficient in both models carries a
   bootstrap standard error from 200 seeded refits, and the cover shows the
   ablation tables and the band honesty (stated vs measured, leave-one-out
-  and walk-forward) before the board itself.
+  and walk-forward) before the board itself. The cover also opens with
+  eight self-checks recomputed in the browser, a blind-test scatter of
+  leave-one-out prices against real caps, and the top farm's value
+  decomposition. Every row carries a bootstrap rank range: 200 joint
+  refits of both models, repriced and reranked.
 - **Term selection**: age, chain count and the category effect were all
-  tested and dropped — each one made a held-out test worse. A shuffled
+  tested and dropped — each one made a held-out test worse. So were a
+  Huber robust fit (leave-one-out ×3.00, walk-forward ×2.41) and a shrunk
+  per-category odds offset (walk-forward Brier 0.228 vs 0.225). A shuffled
   control term was tested the same way and failed too. The dashboard's
   Method tab shows the whole ablation.
 - **Rank ranges**: every row carries a rank range from the bands — how far

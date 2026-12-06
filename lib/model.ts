@@ -135,7 +135,7 @@ export const MODEL: ModelConstants = {
 };
 
 /** The model's version label, shown on the dashboard. */
-export const MODEL_VERSION = 'radar-6';
+export const MODEL_VERSION = 'radar-7';
 
 /** How many live-token protocols the Live view carries, by market cap. */
 export const LIVE_ROWS = 24;
@@ -210,6 +210,8 @@ export interface ValueEvidence {
   within_3x: number;
   /** The flat median multiple's within-3x share, leave-one-out. */
   flat_within_3x: number;
+  /** Blind test: leave-one-out predicted log10 cap against the real log10 cap, one pair per comparable. */
+  blind_points: [number, number][];
   ablation: AblationRow[];
 }
 
@@ -238,6 +240,11 @@ export interface OddsEvidence {
   weights: number[];
   /** Bootstrap standard errors of the weights, 200 seeded refits. */
   weight_se: number[];
+  /** Token rate by no-token age: peers under a year old against peers three years or more. */
+  age_young_rate: number;
+  age_young_n: number;
+  age_old_rate: number;
+  age_old_n: number;
   ablation: OddsAblationRow[];
 }
 
@@ -431,6 +438,32 @@ function quantile(values: number[], q: number): number {
 /** How far off a prediction is: the larger of the two over the smaller. */
 function missRatio(predicted: number, actual: number): number {
   return Math.max(predicted, actual) / Math.min(predicted, actual);
+}
+
+/**
+ * A Huber robust fit by iteratively reweighted least squares, tested
+ * against the plain least-squares fit on the same held-out folds. It
+ * down-weights comparables whose caps sit far from the line; whether that
+ * helps is an out-of-sample question, answered in the ablation table.
+ */
+function huberFit(X: number[][], y: number[], delta = 1.345, iterations = 50): number[] | null {
+  let beta = ols(X, y);
+  if (beta === null) return null;
+  for (let it = 0; it < iterations; it++) {
+    const resid = X.map((r, i) => y[i]! - r.reduce((s, x, j) => s + x * beta![j]!, 0));
+    const med = median(resid);
+    const scale = 1.4826 * median(resid.map((r) => Math.abs(r - med))) || 1;
+    const w = resid.map((r) => {
+      const u = Math.abs(r) / (delta * scale);
+      return u <= 1 ? 1 : 1 / u;
+    });
+    const next = ols(X.map((r, i) => r.map((v) => v * Math.sqrt(w[i]!))), y.map((v, i) => v * Math.sqrt(w[i]!)));
+    if (next === null) return beta;
+    const done = next.every((v, j) => Math.abs(v - beta![j]!) < 1e-9);
+    beta = next;
+    if (done) break;
+  }
+  return beta;
 }
 
 /**
@@ -689,6 +722,41 @@ function wfMissFlat(comps: SnapshotProtocol[]): number {
   return median(test.map((p) => missRatio(p.tvl_usd * flat, p.mcap_usd!)));
 }
 
+/** The same three held-out misses under a different fitter, for the Huber test. */
+function looMissFit(comps: SnapshotProtocol[], feat: FeatureFn, fit: (X: number[][], y: number[]) => number[] | null): number {
+  const misses: number[] = [];
+  for (let i = 0; i < comps.length; i++) {
+    const rest = comps.filter((_, j) => j !== i);
+    const beta = fit(rest.map(feat), rest.map((p) => Math.log10(p.mcap_usd!)));
+    if (beta === null) return NaN;
+    misses.push(missRatio(10 ** feat(comps[i]!).reduce((s, x, j) => s + x * beta[j]!, 0), comps[i]!.mcap_usd!));
+  }
+  return median(misses);
+}
+
+function kfoldMissFit(comps: SnapshotProtocol[], feat: FeatureFn, fit: (X: number[][], y: number[]) => number[] | null, k = 10): number {
+  const sorted = [...comps].sort((a, b) => (a.slug < b.slug ? -1 : 1));
+  const misses: number[] = [];
+  for (let f = 0; f < k; f++) {
+    const test = sorted.filter((_, i) => i % k === f);
+    const train = sorted.filter((_, i) => i % k !== f);
+    const beta = fit(train.map(feat), train.map((p) => Math.log10(p.mcap_usd!)));
+    if (beta === null) return NaN;
+    for (const p of test) misses.push(missRatio(10 ** feat(p).reduce((s, x, j) => s + x * beta[j]!, 0), p.mcap_usd!));
+  }
+  return median(misses);
+}
+
+function wfMissFit(comps: SnapshotProtocol[], feat: FeatureFn, fit: (X: number[][], y: number[]) => number[] | null): number {
+  const dated = comps.filter((p) => p.listed_at !== null).sort((a, b) => (a.listed_at! < b.listed_at! ? -1 : 1));
+  const half = Math.floor(dated.length / 2);
+  const train = dated.slice(0, half);
+  const test = dated.slice(half);
+  const beta = fit(train.map(feat), train.map((p) => Math.log10(p.mcap_usd!)));
+  if (beta === null) return NaN;
+  return median(test.map((p) => missRatio(10 ** feat(p).reduce((s, x, j) => s + x * beta[j]!, 0), p.mcap_usd!)));
+}
+
 /**
  * Ten-fold median miss for one feature set. Folds are deterministic: the
  * comparables are sorted by slug and dealt round-robin, so the same fold
@@ -800,6 +868,8 @@ function wfMissCategory(comps: SnapshotProtocol[], shrinkK: number): number {
 export function fitValueModel(snapshot: Snapshot): {
   evidence: ValueEvidence;
   predict: (p: SnapshotProtocol) => number;
+  /** Refit the kept terms on a resampled comparable set, for the rank bootstrap. */
+  refitPredict: (pool: SnapshotProtocol[]) => (p: SnapshotProtocol) => number;
   looResiduals: number[];
   /** Per-category P25-P75 factors, shrunk toward the global band. */
   categoryBands: Map<string, { p25: number; p75: number; n: number }>;
@@ -866,6 +936,11 @@ export function fitValueModel(snapshot: Snapshot): {
   const controlLoo = looMiss(comps, controlFeat);
   const controlKf = kfoldMiss(comps, controlFeat);
   const controlWf = wfMiss(comps, controlFeat);
+  // The Huber robust fit on the same features and folds: down-weighting the
+  // far-off comparables sounds right and is tested, not assumed.
+  const huberLoo = looMissFit(comps, feat, huberFit);
+  const huberKf = kfoldMissFit(comps, feat, huberFit);
+  const huberWf = wfMissFit(comps, feat, huberFit);
 
   const beta = ols(comps.map(feat), comps.map((p) => Math.log10(p.mcap_usd!)));
   if (beta === null) throw new SnapshotError('the value model has no fit: the comparables are singular');
@@ -873,12 +948,15 @@ export function fitValueModel(snapshot: Snapshot): {
 
   // Leave-one-out residuals under the fitted model, for the band and its honesty.
   const looResiduals: number[] = [];
+  const blindPoints: [number, number][] = [];
   const looByCat = new Map<string, number[]>();
   for (let i = 0; i < comps.length; i++) {
     const rest = comps.filter((_, j) => j !== i);
     const b = ols(rest.map(feat), rest.map((p) => Math.log10(p.mcap_usd!)));
     if (b === null) continue;
-    const r = Math.log10(comps[i]!.mcap_usd!) - feat(comps[i]!).reduce((s, x, k) => s + x * b[k]!, 0);
+    const predLog = feat(comps[i]!).reduce((s, x, k) => s + x * b[k]!, 0);
+    const r = Math.log10(comps[i]!.mcap_usd!) - predLog;
+    blindPoints.push([round4(predLog), round4(Math.log10(comps[i]!.mcap_usd!))]);
     looResiduals.push(r);
     const c = comps[i]!.category ?? 'Uncategorized';
     const list = looByCat.get(c) ?? [];
@@ -992,10 +1070,17 @@ export function fitValueModel(snapshot: Snapshot): {
       { term: '+ chain count', loo_miss: round2(chainsLoo), kfold_miss: round2(chainsKf), wf_miss: round2(chainsWf), verdict: chainsKept ? 'kept' : 'not kept' },
       { term: '+ age + chains together', loo_miss: round2(allLoo), kfold_miss: round2(allKf), wf_miss: round2(allWf), verdict: 'not kept' },
       { term: '+ category effect, shrunk', loo_miss: round2(catLoo), kfold_miss: round2(catKf), wf_miss: round2(catWf), verdict: catKept ? 'kept' : 'not kept' },
-      { term: '+ control: shuffled growth', loo_miss: round2(controlLoo), kfold_miss: round2(controlKf), wf_miss: round2(controlWf), verdict: 'control' },
+      { term: '+ control: shuffled growth (placebo)', loo_miss: round2(controlLoo), kfold_miss: round2(controlKf), wf_miss: round2(controlWf), verdict: 'control' },
+      { term: 'Huber robust fit, same terms', loo_miss: round2(huberLoo), kfold_miss: round2(huberKf), wf_miss: round2(huberWf), verdict: keeps(huberLoo, huberWf, loo2, wf2) ? 'kept' : 'not kept' },
     ],
+    blind_points: blindPoints,
   };
-  return { evidence, predict, looResiduals, categoryBands };
+  const refitPredict = (pool: SnapshotProtocol[]): ((p: SnapshotProtocol) => number) => {
+    const b = ols(pool.map(feat), pool.map((p) => Math.log10(p.mcap_usd!)));
+    if (b === null) return predict;
+    return (p: SnapshotProtocol): number => feat(p).reduce((s, x, k) => s + x * b[k]!, 0);
+  };
+  return { evidence, predict, refitPredict, looResiduals, categoryBands };
 }
 
 /** The fitted odds model and its evidence. */
@@ -1005,6 +1090,8 @@ export function fitOddsModel(
 ): {
   evidence: OddsEvidence;
   predict: (p: SnapshotProtocol) => number;
+  /** Refit the kept terms on a resampled peer set, for the rank bootstrap. */
+  refitPredict: (pool: SnapshotProtocol[]) => (p: SnapshotProtocol) => number;
   features: (p: SnapshotProtocol) => { log_tvl: number; log_age: number; cat_rate: number; growth: number };
 } {
   const peers = snapshot.protocols.filter((p) => exclusionReason(p) === null);
@@ -1098,6 +1185,54 @@ export function fitOddsModel(
   const full = fitLogistic(peers.map(feat), y);
   const kfoldFinal = kfoldScores(peers, y, feat).brier;
 
+  // Two more candidates, tested and reported like the rest. A shrunk
+  // per-category logit offset on top of the kept terms — category partial
+  // pooling — and a placebo: the growth term with its values shuffled
+  // across peers, which must not help.
+  const catOffsets = (pool: SnapshotProtocol[], m: LogisticModel, f: FeatureFn, k: number): Map<string, number> => {
+    const byCat = new Map<string, { n: number; sum: number }>();
+    for (const p of pool) {
+      const c = p.category ?? 'Uncategorized';
+      const s = byCat.get(c) ?? { n: 0, sum: 0 };
+      s.n++;
+      s.sum += (isPreToken(p) ? 0 : 1) - predictLogistic(m, f(p));
+      byCat.set(c, s);
+    }
+    const offs = new Map<string, number>();
+    for (const [c, s] of byCat) offs.set(c, (s.n / (s.n + k)) * Math.max(-1.5, Math.min(1.5, (s.sum / s.n) * 4)));
+    return offs;
+  };
+  const applyOffset = (prob: number, p: SnapshotProtocol, offs: Map<string, number>): number => {
+    const o = offs.get(p.category ?? 'Uncategorized') ?? 0;
+    const q = Math.min(0.999, Math.max(0.001, prob));
+    return 1 / (1 + Math.exp(-(Math.log(q / (1 - q)) + o)));
+  };
+  const offsetScores = (k: number): { brier: number; kf: number; wf: number; kfAuc: number; wfAuc: number } => {
+    const offsFull = catOffsets(peers, full, feat, k);
+    const brier = brierScore(peers.map((p) => applyOffset(predictLogistic(full, feat(p)), p, offsFull)), y);
+    const order = peers.map((p, i) => i).sort((a, b) => (peers[a]!.slug < peers[b]!.slug ? -1 : 1));
+    const pred: number[] = Array(peers.length).fill(0);
+    for (let f = 0; f < 10; f++) {
+      const testIdx = order.filter((_, j) => j % 10 === f);
+      const trainIdx = order.filter((_, j) => j % 10 !== f);
+      const tr = trainIdx.map((i) => peers[i]!);
+      const m = fitLogistic(tr.map(feat), tr.map((p) => (isPreToken(p) ? 0 : 1)));
+      const offs = catOffsets(tr, m, feat, k);
+      for (const i of testIdx) pred[i] = applyOffset(predictLogistic(m, feat(peers[i]!)), peers[i]!, offs);
+    }
+    const m2 = fitLogistic(train.map(feat), train.map((p) => (isPreToken(p) ? 0 : 1)));
+    const offsWf = catOffsets(train, m2, feat, k);
+    const wfPred = test.map((p) => applyOffset(predictLogistic(m2, feat(p)), p, offsWf));
+    return { brier, kf: brierScore(pred, y), wf: brierScore(wfPred, testY), kfAuc: aucScore(pred, y), wfAuc: aucScore(wfPred, testY) };
+  };
+  const offS = offsetScores(10);
+  const offsetKept = keeps(offS.brier, offS.wf, curBrier, curWf);
+  ablation.push({ term: '+ category offset, shrunk', brier: round4(offS.brier), kfold_brier: round4(offS.kf), wf_brier: round4(offS.wf), kfold_auc: round4(offS.kfAuc), wf_auc: round4(offS.wfAuc), verdict: offsetKept ? 'kept' : 'not kept' });
+  const bySlugPeers = [...peers].sort((a, b) => (a.slug < b.slug ? -1 : 1));
+  const shuffledGrowth = new Map(bySlugPeers.map((p, i) => [p.slug, growthFrac(bySlugPeers[(i + 1) % bySlugPeers.length]!, model)]));
+  const placeboS = score((p) => [...feat(p), shuffledGrowth.get(p.slug)!]);
+  ablation.push({ term: '+ control: shuffled growth (placebo)', brier: round4(placeboS.brier), kfold_brier: round4(placeboS.kf), wf_brier: round4(placeboS.wf), kfold_auc: round4(placeboS.kfAuc), wf_auc: round4(placeboS.wfAuc), verdict: 'control' });
+
   // Calibration on the newer half: what the later listings actually did,
   // against the mean odds a model fitted only on the older half gave them.
   const trainModel = fitLogistic(train.map(feat), train.map((p) => (isPreToken(p) ? 0 : 1)));
@@ -1146,6 +1281,16 @@ export function fitOddsModel(
   const allModel = fitLogistic(train.map(allFeat), trainY);
   const nestedAllBrier = brierScore(test.map((p) => predictLogistic(allModel, allFeat(p))), testY);
 
+  // The age gradient in plain terms: how often a peer records a token,
+  // split by how long it has been listed. The odds model reads age as a
+  // term; this is the same fact without the model around it.
+  const ageCount = (lo: number, hi: number): number =>
+    peers.filter((p) => { const a = ageDays(snapshot.as_of, p.listed_at); return a !== null && a >= lo && a < hi; }).length;
+  const ageRate = (lo: number, hi: number): number => {
+    const pool = peers.filter((p) => { const a = ageDays(snapshot.as_of, p.listed_at); return a !== null && a >= lo && a < hi; });
+    return pool.length === 0 ? 0 : pool.filter((p) => !isPreToken(p)).length / pool.length;
+  };
+
   const evidence: OddsEvidence = {
     peers: peers.length,
     with_token: y.reduce((s, v) => s + v, 0),
@@ -1165,11 +1310,27 @@ export function fitOddsModel(
     nested_base_brier: round4(wfBaseBrier),
     weights: full.weights.map(round4),
     weight_se: bootstrapSe(oddsBootstrapFits(peers, y, feat)).map(round4),
+    age_young_rate: round4(ageRate(0, 365)),
+    age_young_n: ageCount(0, 365),
+    age_old_rate: round4(ageRate(1095, Number.MAX_SAFE_INTEGER)),
+    age_old_n: ageCount(1095, Number.MAX_SAFE_INTEGER),
     ablation,
   };
+  const fullOffsets = offsetKept ? catOffsets(peers, full, feat, 10) : null;
   const predict = (p: SnapshotProtocol): number => {
-    const odds = predictLogistic(full, feat(p));
+    const raw = predictLogistic(full, feat(p));
+    const odds = fullOffsets !== null ? applyOffset(raw, p, fullOffsets) : raw;
     return Math.min(model.odds_cap, Math.max(model.odds_floor, odds));
+  };
+  /** Refit the kept terms on a resampled peer set, for the rank bootstrap. */
+  const refitPredict = (pool: SnapshotProtocol[]): ((p: SnapshotProtocol) => number) => {
+    const m = fitLogistic(pool.map(feat), pool.map((p) => (isPreToken(p) ? 0 : 1)));
+    const offs = offsetKept ? catOffsets(pool, m, feat, 10) : null;
+    return (p: SnapshotProtocol): number => {
+      const raw = predictLogistic(m, feat(p));
+      const odds = offs !== null ? applyOffset(raw, p, offs) : raw;
+      return Math.min(model.odds_cap, Math.max(model.odds_floor, odds));
+    };
   };
   /** The odds features the model read for one protocol, for the breakdown. */
   const features = (p: SnapshotProtocol): { log_tvl: number; log_age: number; cat_rate: number; growth: number } => ({
@@ -1178,7 +1339,7 @@ export function fitOddsModel(
     cat_rate: catRate(p),
     growth: growthFrac(p, model),
   });
-  return { evidence, predict, features };
+  return { evidence, predict, refitPredict, features };
 }
 
 /** The snapshot's protocols by slug. */
@@ -1557,21 +1718,37 @@ export function buildBoard(
     };
   });
   rows.sort((a, b) => b.implied - a.implied || (a.p.slug < b.p.slug ? -1 : a.p.slug > b.p.slug ? 1 : 0));
-  // The rank range: how far a row could move if every band landed at its
-  // own end. The best rank counts the rows whose band low still beats this
-  // row's point estimate; the worst counts the rows whose band high reaches
-  // it. A row whose band overlaps nobody's keeps a range of one.
-  const rankRange = (r: (typeof rows)[number]): [number, number] => {
-    let low = 1;
-    let high = 0;
-    for (const o of rows) {
-      if (o.bandLowImplied > r.implied) low++;
-      if (o.bandHighImplied >= r.implied) high++;
+  // The rank range: a bootstrap over both models. Two hundred times, the
+  // comparables and the peers are resampled with replacement at the fixed
+  // seed, both models refit, and every row repriced and reranked. The
+  // printed range is the 10th to 90th percentile of those ranks — how far
+  // sampling noise alone moves a row, with the method held fixed.
+  const rankSamples = new Map<string, number[]>();
+  {
+    const peers = snapshot.protocols.filter((p) => exclusionReason(p) === null);
+    const rand = seededRandom(20261115);
+    for (let b = 0; b < 200; b++) {
+      const compSample = comps.map(() => comps[Math.floor(rand() * comps.length)]!);
+      const peerSample = peers.map(() => peers[Math.floor(rand() * peers.length)]!);
+      const vPred = value.refitPredict(compSample);
+      const oPred = odds.refitPredict(peerSample);
+      const priced = rows.map((r) => ({ slug: r.p.slug, implied: Math.max(1, Math.round(10 ** vPred(r.p) * oPred(r.p))) }));
+      priced.sort((a, b2) => b2.implied - a.implied || (a.slug < b2.slug ? -1 : a.slug > b2.slug ? 1 : 0));
+      priced.forEach((r, i) => {
+        const list = rankSamples.get(r.slug) ?? [];
+        list.push(i + 1);
+        rankSamples.set(r.slug, list);
+      });
     }
-    return [low, Math.max(high, low)];
+  }
+  const rankRange = (slug: string, rank: number): [number, number] => {
+    const list = rankSamples.get(slug) ?? [rank];
+    const lo = Math.max(1, Math.floor(quantile(list, 0.1)));
+    const hi = Math.min(rows.length, Math.ceil(quantile(list, 0.9)));
+    return [Math.min(lo, rank), Math.max(hi, rank)];
   };
   return rows.map((r, i) => {
-    const [rankLow, rankHigh] = rankRange(r);
+    const [rankLow, rankHigh] = rankRange(r.p.slug, i + 1);
     return {
     rank: i + 1,
     rank_low: rankLow,

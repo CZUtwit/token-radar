@@ -7,146 +7,69 @@
 <link rel="stylesheet" href="app.css">
 </head>
 <body>
-<header class="top">
-  <div class="brand">
-    <div class="mark">◉</div>
-    <div>
-      <h1>Token Launch Radar</h1>
-      <p class="sub">Every protocol whose token does not exist yet, ranked by what its launch would be worth — fitted from the tokens that already trade, tested held-out, priced with the odds of a launch at all.</p>
-    </div>
-  </div>
-</header>
-
+<header class="top"><div class="brand"><div class="mark">◉</div><div>
+<h1>Token Launch Radar</h1>
+<p class="sub">Every protocol whose token does not exist yet, ranked by what its launch would be worth — fitted from the tokens that already trade, tested held-out, priced with the odds of a launch at all.</p>
+</div></div></header>
 <div class="kpis" id="kpis"></div>
 <p class="formula" id="formula"></p>
-
 <div class="ledger" id="ledger"></div>
 <div class="integrity" id="integrity"></div>
 <div id="evidence"></div>
-
 <nav class="tabs" id="tabs">
-  <button class="tab active" data-tab="board">Board</button>
-  <button class="tab" data-tab="matrix">Value × odds matrix</button>
-  <button class="tab" data-tab="method">Method &amp; evidence</button>
-  <button class="tab" data-tab="live">Live tokens</button>
-  <button class="tab" data-tab="all">All 758</button>
+<button class="tab active" data-tab="board">Board</button>
+<button class="tab" data-tab="matrix">Value × odds matrix</button>
+<button class="tab" data-tab="method">Method &amp; evidence</button>
+<button class="tab" data-tab="live">Live tokens</button>
+<button class="tab" data-tab="all">All 758</button>
 </nav>
-
 <section id="tab-board">
-  <div class="scenario" id="scenario">
-    <span class="sc-label">Re-price the verdicts</span>
-    <label>Deposit
-      <select id="sc-deposit">
-        <option value="">Plan cap ($10,000)</option>
-        <option value="500">$500</option>
-        <option value="1000">$1,000</option>
-        <option value="2500">$2,500</option>
-        <option value="5000">$5,000</option>
-        <option value="10000">$10,000</option>
-      </select>
-    </label>
-    <label>Drop share <span id="sc-share-val">5%</span>
-      <input id="sc-share" type="range" min="1" max="10" step="0.5" value="5">
-    </label>
-    <label>Horizon <span id="sc-weeks-val">Row default</span>
-      <input id="sc-weeks" type="range" min="0" max="26" step="1" value="0">
-    </label>
-    <button class="sc-reset" id="sc-reset">Reset</button>
-  </div>
-  <p class="scenario-note" id="scenario-note" hidden></p>
-  <div class="controls">
-    <input id="q" type="search" placeholder="Search a protocol…" autocomplete="off">
-    <select id="f-cat"><option value="">All categories</option></select>
-    <select id="f-chain"><option value="">All chains</option></select>
-    <select id="f-tvl">
-      <option value="0">Any TVL</option>
-      <option value="50000000">$50M+ TVL</option>
-      <option value="100000000">$100M+ TVL</option>
-      <option value="500000000">$500M+ TVL</option>
-      <option value="1000000000">$1B+ TVL</option>
-    </select>
-    <select id="f-sort">
-      <option value="implied">Sort: implied value</option>
-      <option value="tvl">Sort: TVL</option>
-      <option value="odds">Sort: token odds</option>
-      <option value="net">Sort: net / hour</option>
-      <option value="growth">Sort: 7-day growth</option>
-      <option value="age">Sort: age</option>
-      <option value="name">Sort: name</option>
-    </select>
-  </div>
-  <div class="pills" id="pills-verdict">
-    <button class="pill active" data-v="">All verdicts</button>
-    <button class="pill" data-v="FARM">Farm</button>
-    <button class="pill" data-v="MARGINAL">Marginal</button>
-    <button class="pill" data-v="SKIP">Skip</button>
-  </div>
-  <div class="pills" id="pills-tier">
-    <button class="pill active" data-t="">All tiers</button>
-    <button class="pill" data-t="watch">Watchlist</button>
-    <button class="pill" data-t="early">Early, below the floor</button>
-    <button class="pill" data-t="offlist">Off-list, above the floor</button>
-  </div>
-  <p class="count" id="count"></p>
-  <div class="export">
-    <button id="export-csv">Export visible rows · CSV</button>
-    <button id="export-json">Export visible rows · JSON</button>
-  </div>
-  <div id="detail"></div>
-  <div class="tablewrap">
-    <table id="board">
-      <thead><tr>
-        <th data-k="rank">#</th>
-        <th data-k="name">Protocol</th>
-        <th data-k="tvl" class="num">TVL</th>
-        <th data-k="growth" class="num">7d</th>
-        <th data-k="age" class="num">No-token age</th>
-        <th data-k="odds" class="num">Token odds</th>
-        <th data-k="launches" class="num">If it launches</th>
-        <th data-k="implied" class="num">Implied value · P25–P75</th>
-        <th data-k="verdict" class="num">Verdict · net of fees</th>
-        <th data-k="net" class="num">Net / hour</th>
-      </tr></thead>
-      <tbody id="rows"></tbody>
-    </table>
-  </div>
-  <p class="note">Implied value = fitted launch value × token odds. The band is the model's P25–P75, priced per category from that category's comparables. Farm economics are priced at a $10,000 plan cap: the farmer count is the protocol's TVL divided by the cap, the drop is pro-rata to the deposit up to the cap, and FARM takes both — the net stays positive at the low end of the band and the point estimate pays at least $25 an hour, net of gas and a 4% annual carry. Data: DefiLlama protocols snapshot, 2026-11-14. Nothing here is financial advice.</p>
+<div class="scenario" id="scenario">
+<span class="sc-label">Re-price the verdicts</span>
+<label>Deposit <select id="sc-deposit">
+<option value="">Plan cap ($10,000)</option><option value="500">$500</option><option value="1000">$1,000</option><option value="2500">$2,500</option><option value="5000">$5,000</option><option value="10000">$10,000</option>
+</select></label>
+<label>Drop share <span id="sc-share-val">5%</span> <input id="sc-share" type="range" min="1" max="10" step="0.5" value="5"></label>
+<label>Horizon <span id="sc-weeks-val">Row default</span> <input id="sc-weeks" type="range" min="0" max="26" step="1" value="0"></label>
+<button class="sc-reset" id="sc-reset">Reset</button>
+</div>
+<p class="scenario-note" id="scenario-note" hidden></p>
+<div class="controls">
+<input id="q" type="search" placeholder="Search a protocol…" autocomplete="off">
+<select id="f-cat"><option value="">All categories</option></select>
+<select id="f-chain"><option value="">All chains</option></select>
+<select id="f-tvl"><option value="0">Any TVL</option><option value="50000000">$50M+ TVL</option><option value="100000000">$100M+ TVL</option><option value="500000000">$500M+ TVL</option><option value="1000000000">$1B+ TVL</option></select>
+<select id="f-sort"><option value="implied">Sort: implied value</option><option value="tvl">Sort: TVL</option><option value="odds">Sort: token odds</option><option value="net">Sort: net / hour</option><option value="growth">Sort: 7-day growth</option><option value="age">Sort: age</option><option value="name">Sort: name</option></select>
+</div>
+<div class="pills" id="pills-verdict">
+<button class="pill active" data-v="">All verdicts</button><button class="pill" data-v="FARM">Farm</button><button class="pill" data-v="MARGINAL">Marginal</button><button class="pill" data-v="SKIP">Skip</button>
+</div>
+<div class="pills" id="pills-tier">
+<button class="pill active" data-t="">All tiers</button><button class="pill" data-t="watch">Watchlist</button><button class="pill" data-t="early">Early, below the floor</button><button class="pill" data-t="offlist">Off-list, above the floor</button>
+</div>
+<p class="count" id="count"></p>
+<div class="export"><button id="export-csv">Export visible rows · CSV</button><button id="export-json">Export visible rows · JSON</button></div>
+<div id="detail"></div>
+<div class="tablewrap"><table id="board"><thead><tr>
+<th data-k="rank">#</th><th data-k="name">Protocol</th><th data-k="tvl" class="num">TVL</th><th data-k="growth" class="num">7d</th><th data-k="age" class="num">No-token age</th><th data-k="odds" class="num">Token odds</th><th data-k="launches" class="num">If it launches</th><th data-k="implied" class="num">Implied value · P25–P75</th><th data-k="verdict" class="num">Verdict · net of fees</th><th data-k="net" class="num">Net / hour</th>
+</tr></thead><tbody id="rows"></tbody></table></div>
+<p class="note">Implied value = fitted launch value × token odds; the band is the model's P25–P75, priced per category. Farm economics use a $10,000 plan cap: farmer count = TVL ÷ cap, drop pro-rata to the deposit up to the cap, FARM needs the net positive at the band's low end and ≥$25/h at the point estimate, net of gas and 4% carry. Rank ranges are bootstrap 10th–90th percentiles (200 joint refits). Data: DefiLlama snapshot, 2026-11-14. Not financial advice.</p>
 </section>
-
 <section id="tab-matrix" hidden>
-  <p class="intro">Every ranked protocol on two axes: token odds against implied launch value, crosshairs at the medians. Top right is the hunting ground. Click a dot to open its detail.</p>
-  <div id="matrix"></div>
+<p class="intro">Token odds against implied launch value, crosshairs at the medians. Top right is the hunting ground. Click a dot for its detail.</p>
+<div id="matrix"></div>
 </section>
-
-<section id="tab-method" hidden>
-  <div class="method" id="method"></div>
-</section>
-
+<section id="tab-method" hidden><div class="method" id="method"></div></section>
 <section id="tab-live" hidden>
-  <p class="intro">These protocols already have a token that trades, so the board shows the market's own value for them — never a model's guess. The clean ones are also the board's price source: the value model is fitted on the 91 traded protocols that pass the same exclusion rules, the odds model on all 442 the rules do not exclude.</p>
-  <div class="tablewrap">
-    <table>
-      <thead><tr><th>#</th><th>Protocol</th><th>Category</th><th class="num">TVL</th><th class="num">Market cap</th><th class="num">Mcap / TVL</th><th class="num">7d</th></tr></thead>
-      <tbody id="live-rows"></tbody>
-    </table>
-  </div>
+<p class="intro">These already trade, so the board shows the market's own value — never a model's guess. The clean ones price the board: the value model fits the 91 traded protocols passing the exclusion rules, the odds model all 442 not excluded.</p>
+<div class="tablewrap"><table><thead><tr><th>#</th><th>Protocol</th><th>Category</th><th class="num">TVL</th><th class="num">Market cap</th><th class="num">Mcap / TVL</th><th class="num">7d</th></tr></thead><tbody id="live-rows"></tbody></table></div>
 </section>
-
 <section id="tab-all" hidden>
-  <p class="intro">Every protocol the board does not rank — all 560 — with its group and why. A protocol that records a token is filed by its token; only a pre-token protocol can be out by rule.</p>
-  <div class="controls">
-    <input id="q-all" type="search" placeholder="Search a protocol…" autocomplete="off">
-    <select id="f-group"><option value="">All groups</option></select>
-  </div>
-  <p class="count" id="count-all"></p>
-  <div class="tablewrap">
-    <table>
-      <thead><tr><th>#</th><th>Protocol</th><th>Category</th><th class="num">TVL</th><th class="num">Market cap</th><th>Group</th><th>Why</th></tr></thead>
-      <tbody id="all-rows"></tbody>
-    </table>
-  </div>
+<p class="intro">Every protocol the board does not rank — all 560 — with its group and why. Only a pre-token protocol can be out by rule.</p>
+<div class="controls"><input id="q-all" type="search" placeholder="Search a protocol…" autocomplete="off"><select id="f-group"><option value="">All groups</option></select></div>
+<p class="count" id="count-all"></p>
+<div class="tablewrap"><table><thead><tr><th>#</th><th>Protocol</th><th>Category</th><th class="num">TVL</th><th class="num">Market cap</th><th>Group</th><th>Why</th></tr></thead><tbody id="all-rows"></tbody></table></div>
 </section>
-
 <script src="../data.js"></script>
 <script src="app.js"></script>
 </body>
