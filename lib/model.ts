@@ -40,15 +40,18 @@
 //                     landed at its own end
 //
 // Each farm plan is costed, not just listed. The board states its assumptions:
-// farmers share 5% of the launch value; one farming wallet per $100k of TVL
-// (at least 1000 wallets); gas and a 4% annual opportunity cost on the deposit.
-// A row is FARM when its net stays positive at the low end of its band AND
-// pays at least $25 an hour there; MARGINAL when it pays at the point estimate
-// (or at the low end but under $25 an hour); SKIP when it does not pay. The
-// hourly bar is what keeps the verdicts a decision instead of a rubber stamp:
-// a plan that pays pennies an hour is not worth farming even when it pays.
-// Every row also shows its net at three deposit tiers ($50 / $150 / $500) and
-// the largest deposit that still pays, plus a week-by-week timeline.
+// farmers share 5% of the launch value; a full position is a $10,000 plan cap,
+// the farmer count is the TVL divided by that cap (at least 1000 wallets),
+// and the drop is pro-rata to the deposit up to the cap; gas and a 4% annual
+// opportunity cost on the deposit. A row is FARM when its net stays positive
+// at the low end of its band AND its point estimate pays at least $25 an
+// hour; MARGINAL when it pays at the point estimate (or at the low end but
+// under $25 an hour); SKIP when it does not pay. The hourly bar is what keeps
+// the verdicts a decision instead of a rubber stamp: a plan that pays pennies
+// an hour is not worth farming even when it pays. Every row also shows its
+// net at three deposit tiers ($500 / $2,500 / the $10,000 cap), the launch
+// value at which the capped position breaks even, and a week-by-week timeline
+// with exit triggers.
 //
 // Every row names its three nearest traded comparables — the anchors its
 // launch value is priced against, same category first, then nearest by size.
@@ -85,8 +88,8 @@ export interface Snapshot {
 export interface ModelConstants {
   /** Farmers' share of the launch value, as a fraction. */
   drop_share: number;
-  /** One farming wallet per this much TVL. */
-  tvl_per_farmer: number;
+  /** The plan cap: the deposit a full farm position is priced at, in dollars. */
+  plan_cap_usd: number;
   /** Fewest farming wallets a protocol is assumed to have. */
   min_farmers: number;
   /** Most farming wallets a protocol is assumed to have. */
@@ -115,15 +118,15 @@ export interface ModelConstants {
 
 export const MODEL: ModelConstants = {
   drop_share: 0.05,
-  tvl_per_farmer: 100_000,
+  plan_cap_usd: 10_000,
   min_farmers: 1000,
-  max_farmers: 100_000,
+  max_farmers: 1_000_000,
   opportunity_apy: 0.04,
   hourly_bar_usd: 25,
-  gas_large: 8,
-  gas_small: 4,
-  gas_weekly: 2,
-  gas_claim: 3,
+  gas_large: 3,
+  gas_small: 2,
+  gas_weekly: 0.5,
+  gas_claim: 1,
   odds_floor: 0.02,
   odds_cap: 0.98,
   growth_floor: -50,
@@ -132,7 +135,7 @@ export const MODEL: ModelConstants = {
 };
 
 /** The model's version label, shown on the dashboard. */
-export const MODEL_VERSION = 'radar-5';
+export const MODEL_VERSION = 'radar-6';
 
 /** How many live-token protocols the Live view carries, by market cap. */
 export const LIVE_ROWS = 24;
@@ -153,12 +156,15 @@ export interface AblationRow {
   verdict: 'kept' | 'not kept' | 'baseline' | 'control';
 }
 
-/** One row of the odds-model ablation: a candidate term and its Brier score. */
+/** One row of the odds-model ablation: a candidate term, its Brier score and its AUC. */
 export interface OddsAblationRow {
   term: string;
   brier: number;
   kfold_brier: number;
   wf_brier: number;
+  /** Ten-fold and walk-forward AUC: how often a traded peer outranks a pre-token one. */
+  kfold_auc: number;
+  wf_auc: number;
   verdict: 'kept' | 'not kept' | 'baseline';
 }
 
@@ -179,6 +185,8 @@ export interface ValueEvidence {
   /** The kept terms, in order, with their fitted coefficients. */
   terms: string[];
   coefficients: number[];
+  /** Bootstrap standard errors of the coefficients, 200 seeded refits. */
+  coefficient_se: number[];
   residual_sd_log10: number;
   /** Multiplicative band factors from the leave-one-out residuals. */
   band_p25: number;
@@ -194,6 +202,9 @@ export interface ValueEvidence {
   /** Share of comparables whose real cap lands inside the printed band. */
   honesty_p25_p75: number;
   honesty_p10_p90: number;
+  /** The same shares walk-forward: bands priced on the older half, counted on the newer. */
+  honesty_wf_p25_p75: number;
+  honesty_wf_p10_p90: number;
   /** Share of comparables priced within 2x / 3x of their real cap, leave-one-out. */
   within_2x: number;
   within_3x: number;
@@ -212,6 +223,9 @@ export interface OddsEvidence {
   kfold_brier: number;
   wf_brier: number;
   wf_base_brier: number;
+  /** AUC ten-fold and walk-forward: ranking quality, beside the Brier calibration. */
+  kfold_auc: number;
+  wf_auc: number;
   /** Walk-forward calibration: what the newer half actually did, against the mean odds it was given. */
   calibration_test_n: number;
   calibration_test_rate: number;
@@ -222,6 +236,8 @@ export interface OddsEvidence {
   nested_base_brier: number;
   /** Standardized logistic weights, in feature order. */
   weights: number[];
+  /** Bootstrap standard errors of the weights, 200 seeded refits. */
+  weight_se: number[];
   ablation: OddsAblationRow[];
 }
 
@@ -496,6 +512,64 @@ function predictLogistic(m: LogisticModel, x: number[]): number {
 /** The mean squared error of probabilities against 0/1 outcomes. */
 function brierScore(predicted: number[], actual: number[]): number {
   return predicted.reduce((s, p, i) => s + (p - actual[i]!) ** 2, 0) / actual.length;
+}
+
+/**
+ * The AUC of probabilities against 0/1 outcomes: how often a peer that
+ * records a token scores above one that does not, ties counting half. It
+ * reads the ranking alone, where the Brier score also reads calibration.
+ */
+function aucScore(predicted: number[], actual: number[]): number {
+  const pos = predicted.filter((_, i) => actual[i] === 1);
+  const neg = predicted.filter((_, i) => actual[i] === 0);
+  if (pos.length === 0 || neg.length === 0) return 0.5;
+  let wins = 0;
+  for (const p of pos) {
+    for (const n of neg) wins += p > n ? 1 : p === n ? 0.5 : 0;
+  }
+  return wins / (pos.length * neg.length);
+}
+
+/**
+ * A seeded generator for the bootstrap: mulberry32 at a fixed seed, so the
+ * 200 refits draw the same resamples on every run and the printed standard
+ * errors are part of the deterministic output.
+ */
+function seededRandom(seed: number): () => number {
+  let a = seed >>> 0;
+  return () => {
+    a = (a + 0x6d2b79f5) >>> 0;
+    let t = a;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+/** The standard deviation of a column of bootstrap refits, one per coefficient. */
+function bootstrapSe(fits: number[][]): number[] {
+  if (fits.length === 0) return [];
+  return fits[0]!.map((_, j) => {
+    const col = fits.map((f) => f[j]!);
+    const mean = col.reduce((s, v) => s + v, 0) / col.length;
+    return Math.sqrt(col.reduce((s, v) => s + (v - mean) ** 2, 0) / col.length);
+  });
+}
+
+/**
+ * Two hundred bootstrap refits of the odds model: the peers resampled with
+ * replacement at the fixed seed, the kept terms refitted each time, so the
+ * weights carry an honest spread rather than a bare point estimate.
+ */
+function oddsBootstrapFits(peers: SnapshotProtocol[], y: number[], feat: FeatureFn): number[][] {
+  const rand = seededRandom(20261114);
+  const fits: number[][] = [];
+  for (let b = 0; b < 200; b++) {
+    const idx = peers.map(() => Math.floor(rand() * peers.length));
+    const m = fitLogistic(idx.map((i) => feat(peers[i]!)), idx.map((i) => y[i]!));
+    fits.push(m.weights);
+  }
+  return fits;
 }
 
 /** FNV-1a, 32-bit, as eight hex digits: the board's checksum. */
@@ -854,6 +928,39 @@ export function fitValueModel(snapshot: Snapshot): {
   const residuals = comps.map((p) => Math.log10(p.mcap_usd!) - predict(p));
   const residualSd = Math.sqrt(residuals.reduce((s, r) => s + r * r, 0) / residuals.length);
 
+  // Bootstrap standard errors for the coefficients: the comparables
+  // resampled with replacement 200 times at the fixed seed, refitted each
+  // time, so every printed coefficient carries its spread.
+  const bootRand = seededRandom(20261114);
+  const bootFits: number[][] = [];
+  for (let b = 0; b < 200; b++) {
+    const sample = comps.map(() => comps[Math.floor(bootRand() * comps.length)]!);
+    const bb = ols(sample.map(feat), sample.map((p) => Math.log10(p.mcap_usd!)));
+    if (bb !== null) bootFits.push(bb);
+  }
+  const coefficientSe = bootstrapSe(bootFits);
+
+  // Walk-forward range honesty: fit the model and price its bands on the
+  // older half of the comparables, then count how many of the newer half's
+  // real caps land inside those bands. The stated shares are 50% and 80%;
+  // this is what the bands did on listings they never saw.
+  const datedComps = comps.filter((p) => p.listed_at !== null).sort((a, b) => (a.listed_at! < b.listed_at! ? -1 : 1));
+  const wfHalf = Math.floor(datedComps.length / 2);
+  const wfTrain = datedComps.slice(0, wfHalf);
+  const wfTest = datedComps.slice(wfHalf);
+  const wfBeta = ols(wfTrain.map(feat), wfTrain.map((p) => Math.log10(p.mcap_usd!)));
+  let honestyWf2575 = 0;
+  let honestyWf1090 = 0;
+  if (wfBeta !== null && wfTest.length > 0) {
+    const wfPredict = (p: SnapshotProtocol): number => feat(p).reduce((s, x, k) => s + x * wfBeta[k]!, 0);
+    const trainResid = wfTrain.map((p) => Math.log10(p.mcap_usd!) - wfPredict(p));
+    const wfBand = (q: number): number => quantile(trainResid, q);
+    const testResid = wfTest.map((p) => Math.log10(p.mcap_usd!) - wfPredict(p));
+    const share = (lo: number, hi: number): number => testResid.filter((r) => r >= lo && r <= hi).length / testResid.length;
+    honestyWf2575 = share(wfBand(0.25), wfBand(0.75));
+    honestyWf1090 = share(wfBand(0.1), wfBand(0.9));
+  }
+
   const evidence: ValueEvidence = {
     comps: comps.length,
     intercept: round4(beta[0]!),
@@ -861,6 +968,7 @@ export function fitValueModel(snapshot: Snapshot): {
     coef_growth: round4(growthKept ? beta[2]! : 0),
     terms: ['intercept', 'log10(TVL)', ...(growthKept ? ['growth'] : []), ...(ageKept ? ['log age'] : []), ...(chainsKept ? ['log chains'] : [])],
     coefficients: beta.map(round4),
+    coefficient_se: coefficientSe.map(round4),
     residual_sd_log10: round4(residualSd),
     band_p25: round4(bandP25),
     band_p75: round4(bandP75),
@@ -871,6 +979,8 @@ export function fitValueModel(snapshot: Snapshot): {
     honesty_cat_band: round4(honestyCatBand),
     honesty_p25_p75: round4(inside(bandP25, bandP75)),
     honesty_p10_p90: round4(inside(bandP10, bandP90)),
+    honesty_wf_p25_p75: round4(honestyWf2575),
+    honesty_wf_p10_p90: round4(honestyWf1090),
     within_2x: round4(within(2)),
     within_3x: round4(within(3)),
     flat_within_3x: round4(flatWithin3),
@@ -932,8 +1042,8 @@ export function fitOddsModel(
   const trainBase = train.filter((p) => !isPreToken(p)).length / train.length;
   const testY = test.map((p) => (isPreToken(p) ? 0 : 1));
 
-  /** Ten-fold Brier score: each fold is scored by a model fitted on the other nine. */
-  const kfoldBrier = (pool: SnapshotProtocol[], poolY: number[], feat: FeatureFn, k = 10): number => {
+  /** Ten-fold scores: each fold is scored by a model fitted on the other nine. */
+  const kfoldScores = (pool: SnapshotProtocol[], poolY: number[], feat: FeatureFn, k = 10): { brier: number; auc: number } => {
     const order = pool.map((p, i) => i).sort((a, b) => (pool[a]!.slug < pool[b]!.slug ? -1 : 1));
     const pred: number[] = Array(pool.length).fill(0);
     for (let f = 0; f < k; f++) {
@@ -942,16 +1052,16 @@ export function fitOddsModel(
       const m = fitLogistic(trainIdx.map((i) => feat(pool[i]!)), trainIdx.map((i) => poolY[i]!));
       for (const i of testIdx) pred[i] = predictLogistic(m, feat(pool[i]!));
     }
-    return brierScore(pred, poolY);
+    return { brier: brierScore(pred, poolY), auc: aucScore(pred, poolY) };
   };
 
-  const score = (feat: FeatureFn): { brier: number; kf: number; wf: number } => {
+  const score = (feat: FeatureFn): { brier: number; kf: number; wf: number; kfAuc: number; wfAuc: number } => {
     const m = fitLogistic(peers.map(feat), y);
     const brier = brierScore(peers.map((p) => predictLogistic(m, feat(p))), y);
-    const kf = kfoldBrier(peers, y, feat);
+    const kf = kfoldScores(peers, y, feat);
     const m2 = fitLogistic(train.map(feat), train.map((p) => (isPreToken(p) ? 0 : 1)));
-    const wf = brierScore(test.map((p) => predictLogistic(m2, feat(p))), testY);
-    return { brier, kf, wf };
+    const wfPred = test.map((p) => predictLogistic(m2, feat(p)));
+    return { brier, kf: kf.brier, wf: brierScore(wfPred, testY), kfAuc: kf.auc, wfAuc: aucScore(wfPred, testY) };
   };
   const baseBrier = brierScore(peers.map(() => baseRate), y);
   const wfBaseBrier = brierScore(test.map(() => trainBase), testY);
@@ -965,24 +1075,28 @@ export function fitOddsModel(
   // the fitted model uses exactly the terms the rule kept.
   const keptTerms: { name: string; fn: (p: SnapshotProtocol) => number }[] = [];
   const ablation: OddsAblationRow[] = [
-    { term: 'base rate, no terms', brier: round4(baseBrier), kfold_brier: round4(baseBrier), wf_brier: round4(wfBaseBrier), verdict: 'baseline' },
+    { term: 'base rate, no terms', brier: round4(baseBrier), kfold_brier: round4(baseBrier), wf_brier: round4(wfBaseBrier), kfold_auc: 0.5, wf_auc: 0.5, verdict: 'baseline' },
   ];
   let curBrier = baseBrier;
   let curWf = wfBaseBrier;
+  let curKfAuc = 0.5;
+  let curWfAuc = 0.5;
   for (const t of terms) {
     const trial: FeatureFn = (p) => [1, ...keptTerms.map((k) => k.fn(p)), t.fn(p)];
     const s = score(trial);
     const kept = keeps(s.brier, s.wf, curBrier, curWf);
-    ablation.push({ term: `+ ${t.name}`, brier: round4(s.brier), kfold_brier: round4(s.kf), wf_brier: round4(s.wf), verdict: kept ? 'kept' : 'not kept' });
+    ablation.push({ term: `+ ${t.name}`, brier: round4(s.brier), kfold_brier: round4(s.kf), wf_brier: round4(s.wf), kfold_auc: round4(s.kfAuc), wf_auc: round4(s.wfAuc), verdict: kept ? 'kept' : 'not kept' });
     if (kept) {
       keptTerms.push(t);
       curBrier = s.brier;
       curWf = s.wf;
+      curKfAuc = s.kfAuc;
+      curWfAuc = s.wfAuc;
     }
   }
   const feat: FeatureFn = (p) => [1, ...keptTerms.map((k) => k.fn(p))];
   const full = fitLogistic(peers.map(feat), y);
-  const kfoldFinal = kfoldBrier(peers, y, feat);
+  const kfoldFinal = kfoldScores(peers, y, feat).brier;
 
   // Calibration on the newer half: what the later listings actually did,
   // against the mean odds a model fitted only on the older half gave them.
@@ -1041,6 +1155,8 @@ export function fitOddsModel(
     kfold_brier: round4(kfoldFinal),
     wf_brier: round4(curWf),
     wf_base_brier: round4(wfBaseBrier),
+    kfold_auc: round4(curKfAuc),
+    wf_auc: round4(curWfAuc),
     calibration_test_n: test.length,
     calibration_test_rate: round4(calibrationRate),
     calibration_mean_pred: round4(calibrationMean),
@@ -1048,6 +1164,7 @@ export function fitOddsModel(
     nested_all_brier: round4(nestedAllBrier),
     nested_base_brier: round4(wfBaseBrier),
     weights: full.weights.map(round4),
+    weight_se: bootstrapSe(oddsBootstrapFits(peers, y, feat)).map(round4),
     ablation,
   };
   const predict = (p: SnapshotProtocol): number => {
@@ -1109,9 +1226,10 @@ function secondChainOf(p: SnapshotProtocol): string {
  * the position; the second adds a different qualifying action, so the plan is
  * not one deposit repeated.
  */
-function actionsFor(p: SnapshotProtocol, capital: number, chain: string, chain2: string): [string, string] {
+function actionsFor(p: SnapshotProtocol, capitalUsd: number, chain: string, chain2: string): [string, string] {
   const c = (p.category ?? '').toLowerCase();
   const n = p.name;
+  const capital = capitalUsd.toLocaleString('en-US');
   if (c.includes('lend') || c.includes('cdp') || c.includes('collateral')) {
     return [
       `Supply $${capital} of USDC to ${n} on ${chain} and keep the position open.`,
@@ -1205,49 +1323,59 @@ export function farmSteps(
 ): FarmStep[] {
   const chain = chainOf(p);
   const chain2 = secondChainOf(p);
-  const capital = capitalFor(p);
+  const capital = deposit;
   const hold = holdDaysFor(age);
   const [first, second] = actionsFor(p, capital, chain, chain2);
-  const gas = capital >= 150 ? 8 : 4;
-  const tierLine = tiers.map((t) => `$${t.deposit_usd}: ${t.net_usd >= 0 ? '+' : '−'}$${Math.abs(t.net_usd).toFixed(0)}`).join(', ');
+  const gas = capital >= 150 ? 3 : 2;
+  const tierLine = tiers.map((t) => `$${t.deposit_usd.toLocaleString('en-US')}: ${t.net_usd >= 0 ? '+' : '−'}$${Math.abs(t.net_usd).toFixed(0)}`).join(', ');
   const viableLine =
     maxViable === null
-      ? 'No deposit size pays at the point estimate.'
-      : `Deposits above $${maxViable.toLocaleString('en-US')} stop paying: the opportunity cost eats the expected drop.`;
+      ? 'No deposit size pays at the point estimate: the carry on the deposit beats the drop per dollar at every size.'
+      : `The drop is pro-rata to the deposit up to the $${MODEL.plan_cap_usd.toLocaleString('en-US')} plan cap and stops there: a larger deposit earns no more of it, so the cap is the largest position worth opening.`;
   const verdictLine =
     verdict === 'FARM'
-      ? `This plan pays even at the low end of the band: expected net $${net.toFixed(0)} on a $${deposit} deposit after fees, at $${netLowHour.toFixed(0)} an hour there.`
+      ? `This plan pays even at the low end of the band and clears $${MODEL.hourly_bar_usd} an hour at the point estimate: expected net $${net.toFixed(0)} on a $${deposit.toLocaleString('en-US')} deposit after fees.`
       : verdict === 'MARGINAL'
         ? netLow > 0
-          ? `This plan pays at the low end of the band but under $${MODEL.hourly_bar_usd} an hour there ($${netLowHour.toFixed(0)}/h), so it is marginal, not a farm: expected net $${net.toFixed(0)} on a $${deposit} deposit after fees.`
-          : `This plan pays at the point estimate only: expected net $${net.toFixed(0)} on a $${deposit} deposit after fees, and it loses at the low end of the band.`
-        : `This plan does not pay at a $${deposit} deposit: expected net $${net.toFixed(0)} after fees. It pays only if the launch tops about $${breakeven >= 1_000_000 ? `${(breakeven / 1_000_000).toFixed(1)}M` : `${Math.round(breakeven).toLocaleString('en-US')}`}.`;
+          ? `This plan pays at the low end of the band but under $${MODEL.hourly_bar_usd} an hour at the point estimate, so it is marginal, not a farm: expected net $${net.toFixed(0)} on a $${deposit.toLocaleString('en-US')} deposit after fees.`
+          : `This plan pays at the point estimate only: expected net $${net.toFixed(0)} on a $${deposit.toLocaleString('en-US')} deposit after fees, and it loses at the low end of the band.`
+        : `This plan does not pay at a $${deposit.toLocaleString('en-US')} deposit: expected net $${net.toFixed(0)} after fees. It pays only if the launch tops about $${breakeven >= 1_000_000 ? `${(breakeven / 1_000_000).toFixed(1)}M` : `${Math.round(breakeven).toLocaleString('en-US')}`}.`;
   return [
     {
+      text: `Before depositing, check ${p.name}'s own docs and app for a points, season or rewards page, and read its eligibility rules: some programs exclude whole countries, require a minimum balance, or count only activity after a start date. If the rules exclude your wallet, stop here — the plan below cannot fix that.`,
+      cost: 'no fee to check',
+      time: '10 minutes',
+    },
+    {
       text: 'Use a fresh wallet that holds only the funds you plan to farm, and keep its seed phrase offline.',
-      cost: 'under $3 of gas for the first transaction',
+      cost: 'under $1 of gas for the first transaction',
       time: '5 minutes',
     },
-    { text: first, cost: `$${capital} of capital and about $${gas} of gas`, time: '15 minutes to set up' },
-    { text: second, cost: 'about $3 of gas, no new capital', time: '10 minutes' },
+    { text: first, cost: `$${capital.toLocaleString('en-US')} of capital and about $${gas} of gas`, time: '15 minutes to set up' },
+    { text: second, cost: 'about $0.50 of gas, no new capital', time: '10 minutes' },
     {
       text: 'Make one qualifying action each week, such as a deposit, a borrow, a swap or a vote.',
-      cost: 'about $2 of gas a week',
+      cost: 'about $0.50 of gas a week',
       time: '10 minutes a week',
     },
     {
       text: `Timeline: week 1 sets the position up; weeks 2 to ${Math.max(2, Math.ceil(hold / 7))} keep one action a week; day ${hold} is the earliest the position has counted in more than one snapshot; check the points page then, and claim only from the link the protocol itself publishes.`,
-      cost: 'about $2 of gas a week',
+      cost: 'about $0.50 of gas a week',
       time: `${hold} days in total`,
     },
     {
       text: `Hold the position for at least ${hold} days so the activity is counted in more than one snapshot.`,
-      cost: `the $${capital} stays in the position`,
+      cost: `the $${capital.toLocaleString('en-US')} stays in the position`,
       time: `${hold} days`,
     },
     {
       text: `${verdictLine} Net by deposit tier — ${tierLine}. ${viableLine}`,
       cost: 'no fee to check, and never pay to claim',
+      time: '10 minutes',
+    },
+    {
+      text: `Exit triggers: leave early if ${p.name} announces a token with eligibility that excludes this wallet, if its TVL falls by more than half from the snapshot, or if a points program ends with no token announced within 30 days. Withdrawing costs one transaction; staying past a dead program costs the carry every week.`,
+      cost: 'about $1 of gas to withdraw',
       time: '10 minutes',
     },
   ];
@@ -1276,19 +1404,31 @@ export function buildBoard(
   const comps = cleanComps(snapshot);
   const anchorPool = comps.map((c) => ({ c, logTvl: Math.log10(c.tvl_usd) }));
 
-  /** Net of fees at one deposit, at the point estimate and at the low end of the band, with the gas bill split. */
+  /**
+   * Net of fees at one deposit, at the point estimate and at the low end of
+   * the band, with the gas bill split. The drop is pro-rata to the deposit
+   * up to the plan cap: a wallet at the cap takes one farmer's share of the
+   * pool, a wallet below it takes that fraction of a share, and a deposit
+   * above the cap earns no more — the cap is what keeps a $2.7B protocol's
+   * drop from reading as free money.
+   */
   const netAt = (
     deposit: number,
-    expectedDrop: number,
-    lowDrop: number,
+    launchValue: number,
+    bandLowValue: number,
+    oddsValue: number,
+    farmers: number,
     hold: number,
-  ): { net: number; netLow: number; fees: number; gasSetup: number; gasWeekly: number; gasClaim: number; opportunity: number } => {
+  ): { net: number; netLow: number; fees: number; gasSetup: number; gasWeekly: number; gasClaim: number; opportunity: number; expectedDrop: number; lowDrop: number } => {
+    const share = Math.min(deposit, model.plan_cap_usd) / model.plan_cap_usd;
+    const expectedDrop = (launchValue * model.drop_share * share / farmers) * oddsValue;
+    const lowDrop = (bandLowValue * model.drop_share * share / farmers) * oddsValue;
     const gasSetup = deposit >= 150 ? model.gas_large : model.gas_small;
     const gasWeekly = model.gas_weekly * Math.ceil(hold / 7);
     const gasClaim = model.gas_claim;
     const fees = gasSetup + gasWeekly + gasClaim;
     const opportunity = deposit * model.opportunity_apy * (hold / 365);
-    return { net: expectedDrop - fees - opportunity, netLow: lowDrop - fees - opportunity, fees, gasSetup, gasWeekly, gasClaim, opportunity };
+    return { net: expectedDrop - fees - opportunity, netLow: lowDrop - fees - opportunity, fees, gasSetup, gasWeekly, gasClaim, opportunity, expectedDrop, lowDrop };
   };
 
   const rows = [...chosen.values()].map((p) => {
@@ -1303,49 +1443,51 @@ export function buildBoard(
     const oddsValue = odds.predict(p);
     const implied = Math.max(1, Math.round(ifLaunches * oddsValue));
 
-    // The farm economics, from the stated assumptions.
-    const deposit = capitalFor(p);
+    // The farm economics, from the stated assumptions. The headline deposit
+    // is the plan cap; the farmer count is the TVL divided by that cap, so
+    // the drop per wallet is the pool spread over every capped position the
+    // protocol's own size implies.
+    const deposit = model.plan_cap_usd;
     const hold = holdDaysFor(age);
-    const farmers = Math.min(model.max_farmers, Math.max(model.min_farmers, Math.round(p.tvl_usd / model.tvl_per_farmer)));
+    const farmers = Math.min(model.max_farmers, Math.max(model.min_farmers, Math.round(p.tvl_usd / model.plan_cap_usd)));
     const dropPool = ifLaunches * model.drop_share;
-    const expectedDrop = (dropPool / farmers) * oddsValue;
-    const lowDrop = (bandLow * model.drop_share / farmers) * oddsValue;
-    const std = netAt(deposit, expectedDrop, lowDrop, hold);
+    const std = netAt(deposit, ifLaunches, bandLow, oddsValue, farmers, hold);
+    const expectedDrop = std.expectedDrop;
     const net = std.net;
     const netLow = std.netLow;
     const fees = std.fees;
     const opportunity = std.opportunity;
     const hours = 0.5 + (hold / 7) * (10 / 60) + 0.2;
     const netLowHour = netLow / hours;
-    // FARM takes both: the net stays positive at the low end of the band,
-    // and it pays the hourly bar there. A plan that pays pennies an hour is
-    // not worth farming even when it pays, so it lands in MARGINAL with the
-    // plans that pay at the point estimate only.
-    const verdict: BoardRow['verdict'] = netLow > 0 && netLowHour >= model.hourly_bar_usd ? 'FARM' : net > 0 ? 'MARGINAL' : 'SKIP';
-    const breakeven = (fees + opportunity) / (model.drop_share / farmers * oddsValue);
+    const netHour = net / hours;
+    // FARM takes both: the net stays positive at the low end of the band —
+    // the plan pays even in a bad launch — and the point estimate pays the
+    // hourly bar, so the time is worth spending. A plan that pays pennies
+    // an hour is not worth farming even when it pays, so it lands in
+    // MARGINAL with the plans that pay at the point estimate only.
+    const verdict: BoardRow['verdict'] = netLow > 0 && netHour >= model.hourly_bar_usd ? 'FARM' : net > 0 ? 'MARGINAL' : 'SKIP';
+    // The launch value at which the plan-cap position breaks even.
+    const breakeven = (fees + opportunity) * farmers / (model.drop_share * oddsValue);
 
-    // The deposit tiers: the same economics at $50, $150 and $500, judged by the same rule.
-    const tiers: FarmTier[] = [50, 150, 500].map((d) => {
-      const t = netAt(d, expectedDrop, lowDrop, hold);
+    // The deposit tiers: the same economics at $500, $2,500 and the plan
+    // cap, judged by the same rule.
+    const tiers: FarmTier[] = [500, 2500, model.plan_cap_usd].map((d) => {
+      const t = netAt(d, ifLaunches, bandLow, oddsValue, farmers, hold);
       return {
         deposit_usd: d,
         net_usd: round2(t.net),
         net_hour_usd: round2(t.net / hours),
-        verdict: t.netLow > 0 && t.netLow / hours >= model.hourly_bar_usd ? 'FARM' : t.net > 0 ? 'MARGINAL' : 'SKIP',
+        verdict: t.netLow > 0 && t.net / hours >= model.hourly_bar_usd ? 'FARM' : t.net > 0 ? 'MARGINAL' : 'SKIP',
       };
     });
 
-    // The largest deposit that still pays: net falls with the deposit (the
-    // opportunity cost grows while the expected drop does not), so solve
-    // net = 0 for the deposit, in the gas tier the answer lands in.
-    const fixedFees = model.gas_weekly * Math.ceil(hold / 7) + model.gas_claim;
-    const rate = model.opportunity_apy * (hold / 365);
-    let maxViable: number | null = null;
-    if (rate > 0) {
-      let d = (expectedDrop - model.gas_small - fixedFees) / rate;
-      if (d >= 150) d = (expectedDrop - model.gas_large - fixedFees) / rate;
-      if (d > 0) maxViable = Math.min(100_000, Math.round(d));
-    }
+    // Whether any deposit pays: below the cap the drop grows with the
+    // deposit while the carry grows at the same rate, so the plan pays at
+    // some size exactly when the drop per dollar beats the carry per
+    // dollar; then the largest deposit that still pays is the cap itself.
+    const dropPerDollar = (dropPool * oddsValue / farmers) / model.plan_cap_usd;
+    const carryPerDollar = model.opportunity_apy * (hold / 365);
+    const maxViable: number | null = dropPerDollar > carryPerDollar ? model.plan_cap_usd : null;
 
     // The anchors: the three nearest traded comparables, same category
     // first, then nearest by size.

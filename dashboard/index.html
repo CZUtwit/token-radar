@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Token Launch Radar — pre-token protocols ranked by implied value</title>
+<title>Token Launch Radar — pre-token protocols by implied value</title>
 <link rel="stylesheet" href="app.css">
 </head>
 <body>
@@ -12,7 +12,7 @@
     <div class="mark">◉</div>
     <div>
       <h1>Token Launch Radar</h1>
-      <p class="sub">Every protocol whose token does not exist yet, ranked by what its launch would be worth — fitted from the tokens that already trade, tested held-out, and priced with the odds of a launch at all.</p>
+      <p class="sub">Every protocol whose token does not exist yet, ranked by what its launch would be worth — fitted from the tokens that already trade, tested held-out, priced with the odds of a launch at all.</p>
     </div>
   </div>
 </header>
@@ -22,6 +22,7 @@
 
 <div class="ledger" id="ledger"></div>
 <div class="integrity" id="integrity"></div>
+<div id="evidence"></div>
 
 <nav class="tabs" id="tabs">
   <button class="tab active" data-tab="board">Board</button>
@@ -36,13 +37,12 @@
     <span class="sc-label">Re-price the verdicts</span>
     <label>Deposit
       <select id="sc-deposit">
-        <option value="">Row default</option>
-        <option value="50">$50</option>
-        <option value="100">$100</option>
-        <option value="150">$150</option>
-        <option value="250">$250</option>
+        <option value="">Plan cap ($10,000)</option>
         <option value="500">$500</option>
         <option value="1000">$1,000</option>
+        <option value="2500">$2,500</option>
+        <option value="5000">$5,000</option>
+        <option value="10000">$10,000</option>
       </select>
     </label>
     <label>Drop share <span id="sc-share-val">5%</span>
@@ -88,6 +88,10 @@
     <button class="pill" data-t="offlist">Off-list, above the floor</button>
   </div>
   <p class="count" id="count"></p>
+  <div class="export">
+    <button id="export-csv">Export visible rows · CSV</button>
+    <button id="export-json">Export visible rows · JSON</button>
+  </div>
   <div id="detail"></div>
   <div class="tablewrap">
     <table id="board">
@@ -106,11 +110,11 @@
       <tbody id="rows"></tbody>
     </table>
   </div>
-  <p class="note">Implied value = fitted launch value × token odds. The band is the model's P25–P75, priced per category from that category's comparables. A farm verdict is net of gas and a 4% annual opportunity cost on the deposit, and FARM takes both: the net stays positive at the low end of the band and pays at least $25 an hour there — see Method &amp; evidence. Data: DefiLlama protocols snapshot, 2026-11-14. Nothing here is financial advice.</p>
+  <p class="note">Implied value = fitted launch value × token odds. The band is the model's P25–P75, priced per category from that category's comparables. Farm economics are priced at a $10,000 plan cap: the farmer count is the protocol's TVL divided by the cap, the drop is pro-rata to the deposit up to the cap, and FARM takes both — the net stays positive at the low end of the band and the point estimate pays at least $25 an hour, net of gas and a 4% annual carry. Data: DefiLlama protocols snapshot, 2026-11-14. Nothing here is financial advice.</p>
 </section>
 
 <section id="tab-matrix" hidden>
-  <p class="intro">Every ranked protocol on two axes: token odds against implied launch value. The crosshairs sit at the medians. Top right is the hunting ground — high value and likely to launch at all. Click a dot to open that protocol's detail.</p>
+  <p class="intro">Every ranked protocol on two axes: token odds against implied launch value, crosshairs at the medians. Top right is the hunting ground. Click a dot to open its detail.</p>
   <div id="matrix"></div>
 </section>
 
@@ -119,7 +123,7 @@
 </section>
 
 <section id="tab-live" hidden>
-  <p class="intro">These protocols already have a token that trades, so the board shows the market's own value for them — never a model's guess. The clean ones among them are also the board's price source: the value model is fitted on the 91 traded protocols that pass the same exclusion rules, and the odds model is fitted on all 442 protocols the rules do not exclude.</p>
+  <p class="intro">These protocols already have a token that trades, so the board shows the market's own value for them — never a model's guess. The clean ones are also the board's price source: the value model is fitted on the 91 traded protocols that pass the same exclusion rules, the odds model on all 442 the rules do not exclude.</p>
   <div class="tablewrap">
     <table>
       <thead><tr><th>#</th><th>Protocol</th><th>Category</th><th class="num">TVL</th><th class="num">Market cap</th><th class="num">Mcap / TVL</th><th class="num">7d</th></tr></thead>
@@ -129,7 +133,7 @@
 </section>
 
 <section id="tab-all" hidden>
-  <p class="intro">Every protocol the board does not rank — all 560 of them — with the group it landed in and why. A protocol that records a token is filed by its token, whatever its category; only a pre-token protocol can be out by rule.</p>
+  <p class="intro">Every protocol the board does not rank — all 560 — with its group and why. A protocol that records a token is filed by its token; only a pre-token protocol can be out by rule.</p>
   <div class="controls">
     <input id="q-all" type="search" placeholder="Search a protocol…" autocomplete="off">
     <select id="f-group"><option value="">All groups</option></select>
